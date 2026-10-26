@@ -26,7 +26,7 @@ from transcribe.stt import VoiceTranscriber
 from mistral_ai.mistral import Mistralmodel
 from mistral_ai.llm import run_mistral_llm_direct
 from mistral_ai.prompts.intention_prompt import intention_system_prompt_combined
-from intention_utils.combined_score import combine_label_scores
+from intention_utils.combined_score import combine_label_scores, fill_and_sort_label_info, COMBINED_LABELS
 
 # def ask_label_tts(labels, transcriber):
 #     labels = list(set(labels))
@@ -288,8 +288,9 @@ class IntentionLLM(Node):
             
             
             rs_rgb = cv2.imread(self.rs_rgb_path)
-            scenario_labels =self.intention.get_scenario_yolo_labels(rs_rgb, self.scenario_img_path)
-            scenario_labels_str = ", ".join(scenario_labels) if scenario_labels else "None"
+            # YOLO still runs to save r_scenario.png, but scenario labels are fixed to the full object set
+            self.intention.get_scenario_yolo_labels(rs_rgb, self.scenario_img_path)
+            scenario_labels_str = ", ".join(COMBINED_LABELS)
             
             combined_str = None
             if self.combined_score:
@@ -300,10 +301,13 @@ class IntentionLLM(Node):
                     f"scenario labels: {scenario_labels_str}."
                 )
             else:
+                # Pad to all 8 labels (missing -> score 0), alphabetical order
+                gesture_llm_str = fill_and_sort_label_info(gesture_str)
+                gaze_llm_str = fill_and_sort_label_info(gaze_str)
                 input = (
                     f"I have a speech command: {cmd_str}, "
-                    f"gesture info: {gesture_str} and "
-                    f"gaze info: {gaze_str}."
+                    f"gesture info: {gesture_llm_str} and "
+                    f"gaze info: {gaze_llm_str}. "
                     f"scenario labels: {scenario_labels_str}."
                 )
             print(f"📝 Intention Input: {input}")

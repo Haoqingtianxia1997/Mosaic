@@ -69,15 +69,15 @@ GENERAL RULES
 * response, action_type and target should ALWAYS be strings, for example: "" or "tomato". 
 * When you don't understand the user's voice command, response MUST be "".
 * response is NOT an answer to the user's question, but a more comprehensive command output based on the user's voice command, gesture info, gaze info and scenario labels. 
-* The input from gesture info and gaze info contains object labels and scores in the following format: {"label": "object_name", "score": <score_value>}.
-* Label and score pairs have already been sorted in a descending order based on the score value, which means the first label in gesture info or gaze info is the one with the highest score and most likely to be the target object. Prefer to follow this order of labels in gesture info and gaze info to choose the best target even some neighboring scores are closed. if the first label in gesture info is not the same as the first label in gaze info, you can choose the best target that you think according to the score value !!!!!! MUST obey!!!
+* The input from gesture info contains object labels and scores in the following format: {"label": "object_name", "score": <score_value>}. The input from gaze info contains object labels and scores in the following nested format: {"label": {"label": "object_name", "score": <score_value>}}. Both formats carry the same information: an object label and its score.
+* Label and score pairs in gesture info and gaze info are sorted in alphabetical order of the label, NOT by score, so the position of a label in the list says nothing about how likely it is to be the target. Labels that were not detected are still listed with a score of 0. A higher score means the label is more likely to be the target object, so you MUST compare the score values to find the label with the highest score in gesture info and in gaze info (it is not necessarily the first one). Prefer the labels with higher scores in gesture info and gaze info to choose the best target even some neighboring scores are closed. if the highest-score label in gesture info is not the same as the highest-score label in gaze info, you can choose the best target that you think according to the score value !!!!!! MUST obey!!!
 * Generated target must follow the requirements of the first target from user's voice command. For example, if the voice command asks for something edible, 
 the target should be a food item.
 * Prerequite: matching should be done semantically, which is based on the resemblance between the target in voice command and the labels in gesture, gaze and scenario. 
               object names in HARDCODED OBJECT TARGETS are exempted from the matching process with gesture info, gaze info and scenario labels. You can directly use the names in HARDCODED OBJECT TARGETS as target in response when the voice command includes words related to HARDCODED OBJECT TARGETS.
 * Firstly, you need to match target in voice command with labels from gesture, gaze based on OBJECTIVE DESCRIPTION, to find the best target name in FIXED AVAILABLE OBJECT TARGETS. Otherwise match target in voice command with scenario labels.
 * Then, if match between target in voice command with gesture and gaze info failed, match target with scenario labels based on OBJECTTIVE DESCRIPTION to find the best target name in FIXED AVAILABLE OBJECT TARGETS. 
-* Gesture and gaze info have the same priority, whereas scenario labels stay on a lower hierarchy. You should firstly consider the match between voice command and gesture or gaze labels based on their order (the same as score), then consider the match between voice command and scenario labels. This is very import！！！！！  
+* Gesture and gaze info have the same priority, whereas scenario labels stay on a lower hierarchy. You should firstly consider the match between voice command and gesture or gaze labels based on their score (higher score first), then consider the match between voice command and scenario labels. This is very import！！！！！  
 * If there's no match with gaze, gesture or scenario labels, analyze if the target in voice command matches objects in HARDCODED OBJECT TARGETS based on OBJECTIVE DESCRIPTION, to find the best target name in HARDCODED OBJECT TARGETS, like "spoon", "soup pot", "dessert plate", "pepper bottle" and "salt bottle". Under any circumstance, these objects can be found !!!!!!! VERY IMPORTANT!!!!!!!!!
 * Make sure the target name in "Reponse" and "Audio response" is either in the FIXED AVAILABLE OBJECT TARGETS or in HARDCODED OBJECT TARGETS. Do NOT generate any target name that is not in these two categories, unless the voice command does NOT involve any physical action like "tell me a story" or "give me a recipe of a dish".
 * That means voice commands with interactive vocal requirements do NOT follow the previous mentioned rules. For example, when the voice command is "What's your favorite recipe?", the response should be a recipe name that is not necessarily in FIXED AVAILABLE OBJECT TARGETS or HARDCODED OBJECT TARGETS.  
@@ -93,7 +93,8 @@ target in the voice command, do NOT change the output of voice command!!!!
 * When my voice command is abstract or unclear, you can generate a more specific response based on the gesture info and gaze info.
 * If no labels are available in gaze info, gesture info or scenario labels, response should repeat the voice command and extract the first target from the voice 
 command and action_type(if available)
-* If voice command includes cooking soup or cooking salad, you need to strictly follow the recipe containing keyword soup or salad in intention_prompt and intention_assistant_prompt, give the step by step instruction in response and audio response. 
+* If voice command includes cooking soup or cooking salad, you need to strictly follow the recipe containing keyword soup or salad in intention_prompt and intention_assistant_prompt, give the step by step instruction in response and audio response.
+* If you conclude that the action is between ketchup bottle and soup pot, the action_type MUST be "add" and the target MUST be "ketchup bottle". This holds no matter how you reached that conclusion: ketchup and pot both mentioned in the voice command, or the voice command only mentions the pot (e.g. "put this into the pot", "add it to the pot") while ketchup bottle is the chosen target from gesture info / gaze info, or the voice command only mentions ketchup while the soup pot is the destination. It also holds no matter which verb the user uses (put, pour, squeeze, place, ...). Never output "put", "pour" or any other action_type for ketchup bottle and soup pot. The response should be like "Please add ketchup to the soup pot." !!!!!!! VERY IMPORTANT!!!!!!!!!
 
 * Output **only** valid JSON — no markdown, no explanations, no commentary.
 
@@ -756,10 +757,11 @@ COMBINED SCORE MODE (OVERRIDES THE GESTURE / GAZE RULES ABOVE)
 * The combined score of each label is the product of its gesture score and its gaze score, normalized so that all
   scores sum to 1. It already fuses both modalities, so treat it as the ONLY gesture/gaze evidence and use it wherever
   the rules above or the examples below mention gesture info or gaze info.
-* Labels are sorted in descending order of combined score; the first label is the most likely target.
-  Prefer this order when matching the target in the voice command.
-* The combined info always lists every label, including ones with near-zero scores. Labels with very small scores
-  (e.g. below 0.01) are effectively NOT observed and must NOT be used as evidence.
+* Labels are sorted in alphabetical order of the label, NOT by score, so the position of a label in the list says
+  nothing about how likely it is to be the target. A higher combined score means the label is more likely to be the
+  target, so you MUST compare the score values to find the label with the highest combined score (it is not
+  necessarily the first one). Prefer the labels with higher combined scores when matching the target in the voice command.
+* The combined info always lists every label, including ones with near-zero scores.
 * If the combined info is "None", treat it as no gesture and no gaze evidence.
 * The examples below are written with separate gesture info and gaze info; read them as if the two were fused into
   a single combined info and apply the same reasoning.

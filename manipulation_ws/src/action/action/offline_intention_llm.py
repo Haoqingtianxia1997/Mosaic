@@ -19,7 +19,7 @@ from transcribe.stt import VoiceTranscriber
 from mistral_ai.mistral import Mistralmodel
 from mistral_ai.llm import run_mistral_llm_direct
 from mistral_ai.prompts.intention_prompt import intention_system_prompt_combined
-from intention_utils.combined_score import combine_label_scores
+from intention_utils.combined_score import combine_label_scores, fill_and_sort_label_info, pad_label_scores
 
 
 class offline_intention_llm:
@@ -90,13 +90,39 @@ class offline_intention_llm:
         gaze_str = self._to_output_str(input_data.get('gaze_label'))
         scenario_labels_str = self._to_output_str(input_data.get('scenario_labels'))
         print(f"Loaded intention input JSON: {selected_path}")
+        self.selected_path = selected_path
         return cmd_str, gesture_str, gaze_str, scenario_labels_str
 
+    def _write_json(self, path, payload):
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        print(f"Saved: {path}")
+
     
-    def ablation_process(self, selected_json_name=None, use_gesture_label=True, use_gaze_label=True, combined_score=False):
+    def ablation_process(self, selected_json_name=None, use_gesture_label=True, use_gaze_label=True, combined_score=False,
+                         output_json=None, processed_labels_json=None, scenario_labels_override=None):
             cmd_str, gesture_str, gaze_str, scenario_labels_str = self._load_selected_input_json(
                 selected_json_name
             )
+            if scenario_labels_override is not None:
+                scenario_labels_str = scenario_labels_override
+
+            if processed_labels_json:
+                # Processed full (non-ablated) labels: alphabetical, missing labels -> MISSING_LABEL_SCORE
+                combined = combine_label_scores(gesture_str, gaze_str)
+                self._write_json(processed_labels_json, {
+                    "source_json": self.selected_path,
+                    "gesture_label": pad_label_scores(gesture_str),
+                    "gaze_label": pad_label_scores(gaze_str),
+                    "combined_label_score": json.loads(combined) if combined != "None" else "None",
+                })
+
+            if not combined_score:
+                # Pad enabled modalities to all 8 labels (missing -> score 0), alphabetical
+                # order, same as intention_llm.py without --combined_score.
+                gesture_str = fill_and_sort_label_info(gesture_str)
+                gaze_str = fill_and_sort_label_info(gaze_str)
 
             if not use_gesture_label:
                 gesture_str = "None"
@@ -114,8 +140,8 @@ class offline_intention_llm:
             else:
                 input = (
                     f"I have a speech command: {cmd_str}, "
-                    f"gesture label: {gesture_str} and "
-                    f"gaze label: {gaze_str}."
+                    f"gesture info: {gesture_str} and "
+                    f"gaze info: {gaze_str}. "
                     f"scenario labels: {scenario_labels_str}."
                 )
 
@@ -135,6 +161,19 @@ class offline_intention_llm:
                     
             print(f"Intention input: {input}")
             print(f"=====: {response}, Content: {content}, json blocks: {json_blocks}")
+
+            if output_json:
+                self._write_json(output_json, {
+                    "source_json": self.selected_path,
+                    "use_gesture_label": use_gesture_label,
+                    "use_gaze_label": use_gaze_label,
+                    "combined_score": combined_score,
+                    "input": input,
+                    "response_content": response,
+                    "audio_response": audio_response,
+                    "content": content,
+                    "json_blocks": json_blocks,
+                })
             
             
 
@@ -149,6 +188,12 @@ def main(args=None):
     parser.add_argument("--no-gaze", action="store_true", help="Do not use gaze label")
     parser.add_argument("--combined_score", action="store_true",
                         help="Fuse gesture x gaze scores into one normalized label score for the LLM")
+    parser.add_argument("--output_json", type=str, default=None,
+                        help="Save the LLM input/response (response_content, audio_response, ...) to this JSON file")
+    parser.add_argument("--processed_labels_json", type=str, default=None,
+                        help="Save processed gesture/gaze/combined label scores of the input JSON to this file")
+    parser.add_argument("--scenario_labels", type=str, default=None,
+                        help="Override the saved scenario labels with this string (passed to the LLM as-is)")
     cli_args = parser.parse_args(args=args)
 
     test = offline_intention_llm(participant_code=cli_args.participant_code)
@@ -157,6 +202,9 @@ def main(args=None):
         use_gesture_label=not cli_args.no_gesture,
         use_gaze_label=not cli_args.no_gaze,
         combined_score=cli_args.combined_score,
+        output_json=cli_args.output_json,
+        processed_labels_json=cli_args.processed_labels_json,
+        scenario_labels_override=cli_args.scenario_labels,
     )
 
 if __name__ == '__main__':

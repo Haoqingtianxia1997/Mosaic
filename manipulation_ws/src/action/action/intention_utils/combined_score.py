@@ -35,10 +35,25 @@ def _parse_label_scores(info_str):
     return scores
 
 
+def pad_label_scores(info_str):
+    """Gesture/gaze info -> all COMBINED_LABELS in alphabetical order, missing labels
+    set to MISSING_LABEL_SCORE (the per-modality scores combine_label_scores uses).
+
+    Returns a list of {"label": canon, "score": s}, or "None" when the modality has no scores.
+    """
+    scores = _parse_label_scores(info_str)
+    if not scores:
+        return "None"
+    return [
+        {"label": label, "score": scores.get(label, MISSING_LABEL_SCORE)}
+        for label in sorted(COMBINED_LABELS)
+    ]
+
+
 def combine_label_scores(gesture_str, gaze_str):
     """Multiply gesture and gaze scores per label, then normalize by the sum.
 
-    Returns a JSON string sorted by score, or "None" when neither input has scores.
+    Returns a JSON string sorted alphabetically by label, or "None" when neither input has scores.
     """
     gesture_scores = _parse_label_scores(gesture_str)
     gaze_scores = _parse_label_scores(gaze_str)
@@ -50,5 +65,51 @@ def combine_label_scores(gesture_str, gaze_str):
     }
     total = sum(products.values())
     info = [{"label": label, "score": score / total} for label, score in products.items()]
-    info.sort(key=lambda item: item["score"], reverse=True)
+    info.sort(key=lambda item: item["label"])
     return json.dumps(info, ensure_ascii=False)
+
+
+def _canonical_label(name):
+    """Map e.g. "ketchup" / "ketchup bottle" to its COMBINED_LABELS entry, or None."""
+    name = str(name or "").strip().lower()
+    for canon in COMBINED_LABELS:
+        if name == canon or name.split(" ")[0] == canon.split(" ")[0]:
+            return canon
+    return None
+
+
+def _item_label_name(item):
+    if isinstance(item, dict):
+        label = item.get("label")
+        if isinstance(label, dict):
+            label = label.get("label")
+        return str(label or "").strip().lower()
+    return str(item).strip().lower()
+
+
+def fill_and_sort_label_info(info_str):
+    """Add every COMBINED_LABELS entry missing from gesture/gaze info with score 0,
+    then sort alphabetically by label.
+
+    Empty input ("", "[]", "None") means the modality is unavailable and is returned
+    unchanged (no zero padding). Existing items are kept as-is; added items follow
+    their format (nested gaze format if any item is nested). Non-list JSON input is
+    returned unchanged.
+    """
+    if not info_str or info_str.strip() in ("", "[]", "None"):
+        return info_str
+    try:
+        items = json.loads(info_str)
+    except (json.JSONDecodeError, TypeError):
+        return info_str
+    if not isinstance(items, list):
+        return info_str
+    nested = any(isinstance(it, dict) and isinstance(it.get("label"), dict) for it in items)
+    present = {_canonical_label(_item_label_name(it)) for it in items}
+    for canon in COMBINED_LABELS:
+        if canon in present:
+            continue
+        item = {"label": canon, "score": 0.0}
+        items.append({"label": item} if nested else item)
+    items.sort(key=_item_label_name)
+    return json.dumps(items, ensure_ascii=False)
