@@ -565,42 +565,10 @@ class ActionExecutor:
             self.success = True
             print(f"✅ Target '{self.target}' already grasped, skipping move.")
             return
-        current_position = [0.0, 0.0, 0.0]  # Initialize current position
+        # No separate lift here (and so no FK query): grasp_service already lifts to
+        # 0.5 m after grasping, so the pre-move below goes straight to the target and
+        # rotates the wrist once.
 
-        try:
-            current_position[0], current_position[1], current_position[2] = call_fk_service()
-        except Exception as e:
-            print(f"❌ Failed to get FK position: {e}")
-            self.success = False
-            return
-
-        print(f"Current position: {current_position}")
-
-        if current_position[2] < 0.5:   
-            try:
-                if any(v is None for v in self.move_params.values()):
-                    raise ValueError("Missing move parameters.")
-                self.success = call_ros2_service(
-                    "/move_cartesian_service",
-                    "action_interfaces/srv/Move",
-                    {
-                        "x": float(current_position[0]),
-                        "y": float(current_position[1]),
-                        "z": float(0.5),  # Raise to 0.5 meters
-                        "qx": 1.0,
-                        "qy": 0.0,
-                        "qz": 0.0,
-                        "qw": 0.0,
-                    }
-                )
-            except ValueError as e:
-                print(e)
-            if self.success:
-                print("✅ Lift-to-safe-height step succeeded.")
-            else:
-                print("❌ Lift-to-safe-height step failed.")
-                return
-        
         if self.move_params["move_z"] < 0.5:   
             try:
                 if any(v is None for v in self.move_params.values()):

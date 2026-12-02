@@ -12,6 +12,8 @@ from moveit_msgs.srv import GetCartesianPath
 from rclpy.action import ActionClient
 from std_srvs.srv import Trigger
 
+SAFE_HEIGHT = 0.5  # m, lift height after grasping (action_move no longer lifts first)
+
 def normalize_quat(qx, qy, qz, qw):
     n = math.sqrt(qx*qx + qy*qy + qz*qz + qw*qw)
     return (qx/n, qy/n, qz/n, qw/n) if n else (1.0, 0.0, 0.0, 0.0)
@@ -121,11 +123,11 @@ class GraspService(Node):
             response.success = False
             return response
         time.sleep(1.5)  # 等待抓取完成
-        # 4. Move back to preparation position
+        # 4. Lift straight up to the safe height, keeping the grasp orientation
         move_back_req = Move.Request()
         move_back_req.x = request.x_prep
         move_back_req.y = request.y_prep
-        move_back_req.z = request.z_prep
+        move_back_req.z = max(request.z_prep, SAFE_HEIGHT)
         move_back_req.qx = request.qx_prep
         move_back_req.qy = request.qy_prep
         move_back_req.qz = request.qz_prep
