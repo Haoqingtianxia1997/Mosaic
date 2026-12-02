@@ -9,6 +9,7 @@ from scipy.spatial import cKDTree
 from src.VLM_agent.agent import VLM_agent
 from src.subscribe.switch_subscriber import reset_requested
 import os
+import threading
 from contextlib import contextmanager
 
 ROS2_SERVICE_TIMEOUT_SEC = 15
@@ -336,9 +337,90 @@ def open3d_show(all_points_arr, all_colors_arr, *args):
     o3d.visualization.draw_geometries(vis_geoms)
 
 def call_ros2_service(service_name, service_type, args_dict):
+    """Call a ROS 2 service, return response.success.
+
+    Uses a persistent rclpy client (discovery once, then ~ms per call).
+    Set MOSAIC_SERVICE_CLI=1 to fall back to the old `ros2 service call` subprocess.
+    """
     if reset_requested() and not _bypass_reset_filter and service_name not in RESET_ALLOWED_SERVICES:
         print(f"⏭️ reset_switch active, skipping {service_name}")
         return False
+    if os.environ.get("MOSAIC_SERVICE_CLI") == "1":
+        return _call_ros2_service_cli(service_name, service_type, args_dict)
+
+    print(f"\n🚀 Calling service: {service_name} {service_type} {args_dict}")
+    timeout = ROS2_SERVICE_TIMEOUT_SEC if service_name == '/fetch_seg_cloud' else None
+    try:
+        response = _ServiceCaller.instance().call(service_name, service_type, args_dict, timeout)
+    except Exception as e:
+        print(f"❌ Service call failed: {service_name}: {e}")
+        return False
+    if response is None:
+        print(f"❌ Service call timed out after {timeout}s: {service_name}")
+        return False
+    print("✅ Service call returned:")
+    print(response)
+    if getattr(response, "success", False):
+        return True
+    print("❌ Service reported failure.")
+    return False
+
+
+class _ServiceCaller:
+    """One rclpy node spinning in a daemon thread, with a cached client per service."""
+    WAIT_FOR_SERVICE_SEC = 10.0
+    _instance = None
+    _instance_lock = threading.Lock()
+
+    @classmethod
+    def instance(cls):
+        with cls._instance_lock:
+            if cls._instance is None:
+                cls._instance = cls()
+            return cls._instance
+
+    def __init__(self):
+        import rclpy
+        from rclpy.executors import SingleThreadedExecutor
+        if not rclpy.ok():
+            rclpy.init()
+        self._node = rclpy.create_node('high_level_service_caller')
+        self._executor = SingleThreadedExecutor()
+        self._executor.add_node(self._node)
+        threading.Thread(target=self._executor.spin, daemon=True, name="service_caller").start()
+        self._clients = {}
+        self._lock = threading.Lock()
+
+    def _client(self, service_name, service_type):
+        key = (service_name, service_type)
+        with self._lock:
+            if key not in self._clients:
+                from rosidl_runtime_py.utilities import get_service
+                srv_type = get_service(service_type)
+                self._clients[key] = (srv_type, self._node.create_client(srv_type, service_name))
+            return self._clients[key]
+
+    def call(self, service_name, service_type, args_dict, timeout=None):
+        """Return the response, or None on timeout. Raises if the service is not available."""
+        srv_type, client = self._client(service_name, service_type)
+        if not client.wait_for_service(timeout_sec=self.WAIT_FOR_SERVICE_SEC):
+            raise RuntimeError(f"service not available after {self.WAIT_FOR_SERVICE_SEC}s")
+        request = srv_type.Request()
+        for field, value in (args_dict or {}).items():
+            current = getattr(request, field)  # AttributeError on a wrong field name
+            # Cast like the CLI's YAML parsing would (e.g. int -> float64 field)
+            setattr(request, field, type(current)(value) if isinstance(current, (bool, int, float, str)) else value)
+        done = threading.Event()
+        future = client.call_async(request)
+        future.add_done_callback(lambda _: done.set())
+        if not done.wait(timeout):
+            future.cancel()
+            return None
+        return future.result()
+
+
+def _call_ros2_service_cli(service_name, service_type, args_dict):
+    """Previous implementation through the ros2 CLI (one subprocess per call)."""
     # Convert dictionary to a single line YAML string
     arg_str = yaml.dump(args_dict, default_flow_style=True, sort_keys=False).strip()
     cmd = [
@@ -347,7 +429,7 @@ def call_ros2_service(service_name, service_type, args_dict):
         service_type,
         arg_str
     ]
-    print(f"\n🚀 Calling service: {' '.join(cmd)}")
+    print(f"\n🚀 Calling service (CLI): {' '.join(cmd)}")
 
     timeout = ROS2_SERVICE_TIMEOUT_SEC if service_name == '/fetch_seg_cloud' else None
 
