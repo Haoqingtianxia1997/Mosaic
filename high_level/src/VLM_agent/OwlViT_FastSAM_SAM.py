@@ -1,5 +1,5 @@
 # Support text-driven object detection and segmentation using OwlViT + FastSAM/SAM
-import re, difflib,functools
+import re, difflib,functools, threading
 import torch, numpy as np, cv2
 from PIL import Image, ImageDraw, ImageFont
 from transformers import OwlViTProcessor, OwlViTForObjectDetection
@@ -13,7 +13,9 @@ from PIL import Image, ImageDraw
 from segment_anything import sam_model_registry, SamPredictor
 
 # yolo_model = YOLO('yolo_model/yolo11m.pt')  # Or use your custom model path
-yolo_model = YOLO('yolo_model/mixed_zed_realsense.pt')
+YOLO_MODEL_PATH = 'yolo_model/mixed_zed_realsense.pt'
+YOLO_CONF = 0.7
+yolo_model = YOLO(YOLO_MODEL_PATH)
 
 # Local SAM variant used for box-prompted segmentation: "sam1" (SAM ViT-H) or "sam3"
 SAM_VARIANT = "sam3"
@@ -33,6 +35,25 @@ COLOR_TABLE = [
 ]
 
 # ---------------- Auxiliary Functions ----------------
+def mask_realsense(img_arr):
+    """Black out the lower-left region of a RealSense image (in place) and return it.
+    Works for RGB or BGR arrays, the mask is purely geometric."""
+    h, w = img_arr.shape[:2]
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    xs = np.arange(w, dtype=np.float32)[None, :]
+    img_arr[ys > 1.4 * xs + 80.0] = 0
+    return img_arr
+
+
+def _read_bgr(image):
+    """Accept an image path or a BGR ndarray, return a BGR ndarray."""
+    if isinstance(image, np.ndarray):
+        return image
+    img_bgr = cv2.imread(image)
+    if img_bgr is None:
+        raise FileNotFoundError(image)
+    return img_bgr
+
 def apply_mask_color(mask, color, alpha=120):
     """mask: [H, W] np.uint8 0-255, color: (R,G,B), alpha: 0-255"""
     mask_img = Image.fromarray(mask)
@@ -87,16 +108,19 @@ class SAMSegmenter:
         self.device ="cpu" # device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.sam = sam_model_registry["vit_h"](checkpoint=sam_ckpt).to(self.device)
         self.sam_predictor = SamPredictor(self.sam)
+        self._lock = threading.Lock()  # shared with the grasp cache worker thread
 
     def segment_with_boxes(self, image_path, boxes_xyxy, multimask_output=False):
+        with self._lock:
+            return self._segment_with_boxes(image_path, boxes_xyxy, multimask_output)
+
+    def _segment_with_boxes(self, image_path, boxes_xyxy, multimask_output=False):
         """
-        image_path      : str
+        image_path      : str, or BGR ndarray
         boxes_xyxy      : (x0,y0,x1,y1)  or  [(...), (...)]   pixel coordinates
         returns         : numpy.bool_  [N,H,W]  (multi=False)  or  [N,3,H,W]
         """
-        img_bgr = cv2.imread(image_path)
-        if img_bgr is None:
-            raise FileNotFoundError(image_path)
+        img_bgr = _read_bgr(image_path)
         img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
         H, W = img_rgb.shape[:2]
 
@@ -129,16 +153,19 @@ class SAM3Segmenter:
     def __init__(self, sam_ckpt="src/VLM_agent/sam_hq/sam3.pt", device=None):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.sam = SAM(sam_ckpt)
+        self._lock = threading.Lock()  # shared with the grasp cache worker thread
 
     def segment_with_boxes(self, image_path, boxes_xyxy, multimask_output=False):
+        with self._lock:
+            return self._segment_with_boxes(image_path, boxes_xyxy, multimask_output)
+
+    def _segment_with_boxes(self, image_path, boxes_xyxy, multimask_output=False):
         """
-        image_path      : str
+        image_path      : str, or BGR ndarray
         boxes_xyxy      : (x0,y0,x1,y1)  or  [(...), (...)]   pixel coordinates
         returns         : numpy.bool_  [N,H,W]  (multimask_output is ignored)
         """
-        img_bgr = cv2.imread(image_path)
-        if img_bgr is None:
-            raise FileNotFoundError(image_path)
+        img_bgr = _read_bgr(image_path)
         H, W = img_bgr.shape[:2]
 
         # --- Standardize boxes to [N,4] ---
@@ -192,12 +219,7 @@ class TextDrivenSegmenter:
     def detect_and_segment(self, image_path, text_prompts, text_label, multi_task=False, if_sam=True, if_translate=False, method="yolo", bbox_only=True, name=None):
         image = Image.open(image_path).convert("RGB")
         if name == "realsense":
-            img_arr = np.array(image)
-            h, w = img_arr.shape[:2]
-            ys = np.arange(h, dtype=np.float32)[:, None]
-            xs = np.arange(w, dtype=np.float32)[None, :]
-            img_arr[ys > 1.4 * xs + 80.0] = 0
-            image = Image.fromarray(img_arr)
+            image = Image.fromarray(mask_realsense(np.array(image)))
             
         W, H  = image.size
         draw_img   = image.copy()
@@ -231,7 +253,7 @@ class TextDrivenSegmenter:
             elif method == "yolo":
                 YOLO_MASKED_CLASSES = self.mask_labels 
 
-                yolo_results = yolo_model(image, conf=0.7)
+                yolo_results = yolo_model(image, conf=YOLO_CONF)
                 boxes_xyxy = yolo_results[0].boxes.xyxy.cpu().numpy()
                 confs      = yolo_results[0].boxes.conf.cpu().numpy()
                 labels_idx = yolo_results[0].boxes.cls.cpu().numpy()
@@ -437,12 +459,7 @@ def find_object_central_pixel(target: str, text: str, image_path, is_sam: bool =
     elif name == "right":
         img.save("images/result_r.jpg")
     elif name == "realsense":
-        img_arr = np.array(img)
-        h, w = img_arr.shape[:2]
-        ys = np.arange(h, dtype=np.float32)[:, None]
-        xs = np.arange(w, dtype=np.float32)[None, :]
-        img_arr[ys > 1.4 * xs + 80.0] = 0
-        img = Image.fromarray(img_arr)
+        img = Image.fromarray(mask_realsense(np.array(img)))
         img.save("images/realsense.jpg")
 
     for (b,l,s),pt in zip(boxes, points):

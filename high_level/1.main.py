@@ -37,6 +37,8 @@ def stt_thread():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--participant", default="unknown", help="Participant ID, e.g. P001")
+    parser.add_argument("--no_grasp_cache", action="store_true",
+                        help="Do not use the grasp cache process (original online pipeline)")
     args, _ = parser.parse_known_args()
 
     executor = ActionExecutor(participant=args.participant)
@@ -63,6 +65,16 @@ if __name__ == "__main__":
     test_mode.start_subscriber()
     # 4. start reset switch subscriber
     start_switch_subscriber(topic_name="/reset_switch")
+    # 5. connect to the grasp cache process (src/grasp/grasp_cache.py, needs rclpy initialized above)
+    grasp_cache = None
+    if not args.no_grasp_cache:
+        from src.grasp.grasp_cache_client import GraspCacheClient
+        grasp_cache = GraspCacheClient()
+        grasp_cache.set_active([])  # clear a lock left by a previous run
+        executor.grasp_cache = grasp_cache
+    else:
+        print("ℹ️ Grasp cache disabled (--no_grasp_cache).")
+        executor.segmenter  # load SAM etc. at startup, as before
 
     print("🟢 New task thread started.")
     last_processed_mtime_ns = None
@@ -114,7 +126,14 @@ if __name__ == "__main__":
                 actions = llm_data.get("actions", [])
                 if actions:
                     print(f"🦾 Executing {len(actions)} actions...")
-                    execute_action_sequence(actions, vlm_client, executor=executor)
+                    # The plan's objects are handled by the arm: no background recompute until done
+                    if grasp_cache is not None:
+                        grasp_cache.set_active([a.get("target") for a in actions])
+                    try:
+                        execute_action_sequence(actions, vlm_client, executor=executor)
+                    finally:
+                        if grasp_cache is not None:
+                            grasp_cache.set_active([])
                 else:
                     print("ℹ️ No actions to execute.")
         except Exception as e:

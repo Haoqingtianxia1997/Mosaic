@@ -22,7 +22,7 @@ class ActionExecutor:
     
     def __init__(self, participant="unknown"):
         """Initialize the ActionExecutor with all necessary parameters as class variables."""
-        self.segmenter = TextDrivenSegmenter()
+        self._segmenter = None  # loaded on first use, see the segmenter property
         # Image paths
         CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
         # Grasp save path: saved_intention_data/<participant>_folder/grasp/ or unknown_folder/grasp/
@@ -50,6 +50,8 @@ class ActionExecutor:
         self.target = None  # current target, used to update the target in each action
         self.if_visualize = False  # whether to visualize the point cloud and grasp poses
         self.bbox_only = False  # whether to use bbox-only segmentation for perception
+        self.grasp_cache = None  # GraspCacheClient (src/grasp/grasp_cache_client.py), set by 1.main.py unless --no_grasp_cache
+        self.cached_grasp = None  # CachedGrasp found by action_perceive, consumed once by action_grasp
         # Move parameters
         self.move_params = {
             "move_x": None, "move_y": None, "move_z": None, 
@@ -200,6 +202,15 @@ class ActionExecutor:
         if reset_requested():
             mark_reset_done()
 
+    @property
+    def segmenter(self):
+        """TextDrivenSegmenter, loaded on first use. With the grasp cache running it is
+        only needed as a fallback, so main does not keep a second SAM on the GPU."""
+        if self._segmenter is None:
+            print("⏳ Loading TextDrivenSegmenter (SAM etc.)...")
+            self._segmenter = TextDrivenSegmenter()
+        return self._segmenter
+
     def handle_reset_switch(self):
         """Respond to reset_switch.
         Gripper closed: hand the object to the user person, open there, then go back home.
@@ -298,6 +309,7 @@ class ActionExecutor:
             ValueError: If perception fails or required data is missing.
         """
         self.success = False  # Reset success status
+        self.cached_grasp = None
         
         if self.target == self.grasped_thing:
             self.success = True
@@ -349,7 +361,19 @@ class ActionExecutor:
             # remote_pts, remote_cols = self._try_remote_seg_cloud()
             remote_pts, remote_cols = None, None  # Disable remote SAM for now
 
-            if remote_pts is not None:
+            # ---- Precomputed grasp cache first (standalone src/grasp/grasp_cache.py) ----
+            # Hit: point cloud + grasp poses come from the cache, SAM is skipped here.
+            # None (cache not running, object not visible, or no grasp): fall through to SAM below.
+            cached = self.grasp_cache.get(self.target) if self.grasp_cache is not None else None
+
+            if cached is not None:
+                print(f"⚡ Using grasp cache for '{self.target}', skipping SAM.")
+                all_points = list(cached.points)
+                all_colors = list(cached.colors)
+                self.center_world_points = cached.center_world_points
+                self.cached_grasp = cached
+                self.success = True
+            elif remote_pts is not None:
                 print("✅ Remote SAM point cloud received, skipping local SAM.")
                 pts_arr = np.asarray(remote_pts, dtype=np.float32)
                 cols_arr = np.asarray(remote_cols, dtype=np.float32)
@@ -669,15 +693,23 @@ class ActionExecutor:
 
             # use_anygrasp=True: AnyGrasp neural network method (no OBB needed)
             # use_anygrasp=False: original OBB + sampling method
-            grasp_generator = GraspGeneration(use_anygrasp=False)
+            # Poses precomputed by the grasp cache for this target: skip OBB + grasp sampling.
+            # Cleared after one use so a later grasp never reuses them by mistake.
+            cached, self.cached_grasp = self.cached_grasp, None
+            if cached is not None and cached.cls == self.target:
+                print(f"⚡ Using cached grasp poses for '{self.target}'.")
+                pose1_pos, pose1_orn, pose2_pos, pose2_orn = cached.poses
+                cached.save_meshes(self.grasp_save_dir, file_prefix=test_mode.prefix())
+            else:
+                grasp_generator = GraspGeneration(use_anygrasp=False)
 
-            if not grasp_generator.use_anygrasp:
-                obb_corners, rotation_matrix, center = compute_obb(self.all_points_arr)
-                # visualize_obb_and_center(self.all_points_arr, self.all_colors_arr, obb_corners, center)
-                grasp_generator.bbox_center = center
-                grasp_generator.bbox_rotation_matrix = rotation_matrix
+                if not grasp_generator.use_anygrasp:
+                    obb_corners, rotation_matrix, center = compute_obb(self.all_points_arr)
+                    # visualize_obb_and_center(self.all_points_arr, self.all_colors_arr, obb_corners, center)
+                    grasp_generator.bbox_center = center
+                    grasp_generator.bbox_rotation_matrix = rotation_matrix
 
-            pose1_pos, pose1_orn, pose2_pos, pose2_orn, _, _ = grasp_generator.final_compute_poses(self.all_points_arr, self.all_colors_arr, visualize=self.if_visualize, grasp_type='otherthings', save_dir=self.grasp_save_dir, file_prefix=test_mode.prefix())
+                pose1_pos, pose1_orn, pose2_pos, pose2_orn, _, _ = grasp_generator.final_compute_poses(self.all_points_arr, self.all_colors_arr, visualize=self.if_visualize, grasp_type='otherthings', save_dir=self.grasp_save_dir, file_prefix=test_mode.prefix())
 
             if pose1_pos is None or pose1_orn is None or pose2_pos is None or pose2_orn is None:
                 play_text_to_speech('Sorry, I cannot find the suitable grasp poses.', language='en')

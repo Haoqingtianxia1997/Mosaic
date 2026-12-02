@@ -14,6 +14,21 @@ ANYGRASP_CHECKPOINT_PATH = os.path.abspath(os.path.join(
 ))
 
 
+def save_grasp_meshes(save_dir, file_prefix, obj_mesh, gripper_meshes):
+    """Save the object mesh and the chosen gripper mesh as <prefix><idx>_object/_gripper.ply."""
+    save_path = Path(save_dir)
+    save_path.mkdir(parents=True, exist_ok=True)
+    # Numbering is counted per prefix, so test files do not shift the normal sequence
+    existing_count = len(list(save_path.glob(f"{file_prefix}[0-9][0-9][0-9]_object.ply")))
+    idx = existing_count + 1
+    o3d.io.write_triangle_mesh(str(save_path / f"{file_prefix}{idx:03d}_object.ply"), obj_mesh)
+    combined_gripper = o3d.geometry.TriangleMesh()
+    for m in gripper_meshes:
+        combined_gripper += m
+    o3d.io.write_triangle_mesh(str(save_path / f"{file_prefix}{idx:03d}_gripper.ply"), combined_gripper)
+    print(f"Saved grasp meshes → {save_path / f'{file_prefix}{idx:03d}_*.ply'}")
+
+
 class GraspGeneration:
     def __init__(self, bbox_center=None, bbox_rotation_matrix=None, use_anygrasp=True):
         self.bbox_center = bbox_center
@@ -870,18 +885,12 @@ class GraspGeneration:
             # Call visualization function
             visualize_3d_objs(vis_meshes)
 
+        # Kept so that a caller computing ahead of time (grasp cache) can save them later
+        self.last_obj_mesh = obj_triangle_mesh
+        self.last_best_grasp_mesh = best_grasp_mesh
+
         if save_dir is not None and best_grasp_mesh is not None:
-            save_path = Path(save_dir)
-            save_path.mkdir(parents=True, exist_ok=True)
-            # Numbering is counted per prefix, so test files do not shift the normal sequence
-            existing_count = len(list(save_path.glob(f"{file_prefix}[0-9][0-9][0-9]_object.ply")))
-            idx = existing_count + 1
-            o3d.io.write_triangle_mesh(str(save_path / f"{file_prefix}{idx:03d}_object.ply"), obj_triangle_mesh)
-            combined_gripper = o3d.geometry.TriangleMesh()
-            for m in best_grasp_mesh:
-                combined_gripper += m
-            o3d.io.write_triangle_mesh(str(save_path / f"{file_prefix}{idx:03d}_gripper.ply"), combined_gripper)
-            print(f"Saved grasp meshes → {save_path / f'{file_prefix}{idx:03d}_*.ply'}")
+            save_grasp_meshes(save_dir, file_prefix, obj_triangle_mesh, best_grasp_mesh)
 
         return pose1_pos, pose1_orn, pose2_pos, pose2_orn, top_10_grasps, self.valid_grasps_list
 
