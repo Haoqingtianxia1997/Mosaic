@@ -16,7 +16,7 @@ JSON FORMAT
   "response": "<short natural-language reply>",
   "actions": [
     {
-      "type": "<perceive | move | grasp_otherthings | grasp_otherthings | stir | reset | add | return_back | open | close>",
+      "type": "<perceive | move | grasp_otherthings | grasp_otherthings | reset | add | return_back | open | close>",
       "target": "<object or location>",
       "parameters": { ... }   # optional fields per action
     },
@@ -39,7 +39,6 @@ The fixed available object target are:
     - soup pot
     - dessert plate
     - home
-    - spoon
     
 -----------------------------------------------------------------------
 ACTION TYPES
@@ -56,10 +55,6 @@ ACTION TYPES
 - grasp_otherthings
   · Pick up the target object.  
   · parameters: none
-
-- stir  
-  · Stir the contents of a container with a tool.  
-  · parameters: "stir_time" (int, seconds)   ⟵ required
 
 - open  
   · open the gripper.  
@@ -81,14 +76,16 @@ ACTION TYPES
         "add_times" (string, optional) — e.g. 1, 2...
         
 - return_back
-  · Return the spoon or seasoning bottle  to their home positions after completing an action.  
+  · Return the seasoning bottle to its home position after completing an action.  
   · parameters: none
 -----------------------------------------------------------------------
 GENERAL RULES
 
-• Use only the seven valid action types above.  
+• Use only the eight valid action types above.  
+• If part of the instruction needs an action that is not one of the action types above, skip that part
+  (do NOT replace it with another action) and plan the remaining parts as usual. If nothing remains,
+  return "actions": [].
 • Leave "actions": [] if the instruction has no physical-robot requirement.  
-• A stir action must include its "stir_time".  
 • A add action must include its "add_times" parameter.
 • The robot cannot grasp raw materials directly (e.g. "salt"). It must operate on
   containers such as "salt bottle", "pepper bottle", etc.  
@@ -96,9 +93,8 @@ GENERAL RULES
 • Output **only** valid JSON — no markdown, no explanations, no commentary.
 • If there're multiple actions, e.g. "give me the salt and then give me the pepper", 
 you should do "reset" first after "give me the salt" before "give me the pepper". Or 
-if "stir the soup pot for 5 minutes and then add salt twice to the soup, finally give 
-me the tomato", you should do "reset" first after "stir the soup pot for 5 minutes", 
-and then "reset" again after "add salt twice to the soup" before "give me the tomato".
+if "add salt twice to the soup and then give me the tomato", you should do "reset" first 
+after "add salt twice to the soup" before "give me the tomato".
 • If the instruction is broadly described like cooking, you must break it down into detailed steps as shown in example. 
 """
 
@@ -109,21 +105,17 @@ example = """
 What's your favorite recipe?
 Can you hand me the salt?
 Please add salt to the soup pot twice.
-Use the spoon to stir the soup pot for 10 seconds.
 Put the pepper on the table.
-Can you help me to stir the soup pot for 10 minutes and then give me the tomato?
 Can you tell me how to make burger? And please give me the salt bottle.
 Please place the salt bottle back to its home position.
 Please pick up the pepper bottle in my hand and place it back to home position.
 Please add some pepper to the soup pot.
-Please stir the soup pot for a while. 
 please open the gripper.
 Please close the gripper.
 please move to the salt bottle.
 please grasp the cucumber.
 please grasp the salt bottle.
 please return back to the salt bottle.
-Please stir the soup pot for 5 min then wait for me. 
 Please add curry to the soup pot five times then stop there. 
 Please put the banana into the soup pot. 
 please help me prepare a soup with the objects on the table.
@@ -131,7 +123,7 @@ please help me make a salad.
 please help me make a soup using the tomato, cucumber and pepper bottle.
 please help me make a salad using the banana, tomato and cucumber.
 please help me cook a soup. First, add some salt to the soup pot, then put into the tomato, finally place cucumber into the pot.
-please help me make a salad. First, put cucumber into the pot, then add some pepper, next place tomato into the salad, and finally stir the pot for 5 seconds.
+please help me make a salad. First, put cucumber into the pot, then add some pepper, finally place tomato into the salad.
 Please put the banana into the dessert plate.
 Please put the tomato into the dessert plate.
 Please put the cucumber into the dessert plate.
@@ -173,20 +165,6 @@ assistant_prompt = '''
 }
 
 {
-  "response": "Okay, stirring the soup pot for 10 seconds.",
-  "actions": [
-    { "type": "perceive", "target": "spoon",       "parameters": {} },
-    { "type": "move",     "target": "spoon",       "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "spoon",       "parameters": {} },
-    { "type": "perceive", "target": "soup pot",    "parameters": {} },
-    { "type": "move",     "target": "soup pot",    "parameters": {} },
-    { "type": "stir",     "target": "soup pot",    "parameters": { "stir_time": 10 } },
-    { "type": "return_back", "target": "spoon",  "parameters": {} },
-    { "type": "reset",    "target": "home",        "parameters": {} }
-  ]
-}
-
-{
   "response": "Sure, placing the pepper on the table.",
   "actions": [
     { "type": "perceive", "target": "pepper bottle", "parameters": {} },
@@ -196,27 +174,6 @@ assistant_prompt = '''
     { "type": "move",     "target": "user person",         "parameters": {} },
     { "type": "open",    "target": "user person",         "parameters": {} },
     { "type": "reset",    "target": "home",          "parameters": {} }
-  ]
-}
-
-{
-  "response": "Of course, I'll stir the soup pot for 10 minutes and then give you the tomato.",
-  "actions": [
-    { "type": "perceive", "target": "spoon",        "parameters": {} },
-    { "type": "move",     "target": "spoon",        "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "spoon",        "parameters": {} },
-    { "type": "perceive", "target": "soup pot",     "parameters": {} },
-    { "type": "move",     "target": "soup pot",     "parameters": {} },
-    { "type": "stir",     "target": "soup pot",     "parameters": { "stir_time": 600} },
-    { "type": "return_back", "target": "spoon",   "parameters": {} },
-    { "type": "reset",    "target": "home",        "parameters": {} },
-    { "type": "perceive", "target": "tomato",        "parameters": {} },
-    { "type": "move",     "target": "tomato",        "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "tomato",        "parameters": {} },
-    { "type": "perceive", "target": "user person",  "parameters": {} },
-    { "type": "move",     "target": "user person",  "parameters": {} },
-    { "type": "open",    "target": "user person",  "parameters": {} },
-    { "type": "reset",    "target": "home",         "parameters": {} }
   ]
 }
 
@@ -269,19 +226,6 @@ assistant_prompt = '''
   ]
 }
 
-{  "response": "Sure, stirring the soup pot for a while.",
-  "actions": [
-    { "type": "perceive", "target": "spoon",       "  parameters": {} },
-    { "type": "move",     "target": "spoon",       "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "spoon",       "parameters": {} },
-    { "type": "perceive", "target": "soup pot",    "parameters": {} },
-    { "type": "move",     "target": "soup pot",    "parameters": {} },
-    { "type": "stir",     "target": "soup pot",    "parameters": { "stir_time": None } },
-    { "type": "return_back", "target": "spoon",  "parameters": {} },
-    { "type": "reset",    "target": "home",        "parameters": {} }
-  ]
-}
-
 {  "response": "Sure, opening the gripper.",
   "actions": [
     { "type": "open", "target": "gripper", "parameters": {} }
@@ -328,17 +272,6 @@ assistant_prompt = '''
   ]
 } 
 
-{  "response": "Sure, stirring the soup pot for 5 min then wait for you.",
-  "actions": [
-    { "type": "perceive", "target": "spoon",       "  parameters": {} },
-    { "type": "move",     "target": "spoon",       "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "spoon",       "parameters": {} },
-    { "type": "perceive", "target": "soup pot",    "parameters": {} },
-    { "type": "move",     "target": "soup pot",    "parameters": {} },
-    { "type": "stir",     "target": "soup pot",    "parameters": { "stir_time": 300 } }
-  ]
-}
-
 {  "response": "Sure, adding curry to the soup pot five times then stop there.",
   "actions": [
     { "type": "perceive", "target": "beer bottle", "parameters": {} },
@@ -362,7 +295,7 @@ assistant_prompt = '''
 } 
 
 {
-  "response": "Sure, I'll first add salt to the soup once, then place the tomato in the soup as well, and finally stir the soup for 5 seconds.",
+  "response": "Sure, I'll first add salt to the soup once, and finally place the tomato in the soup as well.",
   "actions": [
     { "type": "perceive", "target": "salt bottle", "parameters": {} },
     { "type": "move", "target": "salt bottle", "parameters": {} },
@@ -378,20 +311,12 @@ assistant_prompt = '''
     { "type": "move", "target": "soup pot", "parameters": {} },
     { "type": "open", "target": "soup pot", "parameters": {} },
 
-    { "type": "perceive", "target": "spoon",       "  parameters": {} },
-    { "type": "move",     "target": "spoon",       "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "spoon",       "parameters": {} },
-    { "type": "perceive", "target": "soup pot",    "parameters": {} },
-    { "type": "move",     "target": "soup pot",    "parameters": {} },
-    { "type": "stir",     "target": "soup pot",    "parameters": { "stir_time": 5 } }
-    { "type": "return_back", "target": "spoon",  "parameters": {} },
-    
     { "type": "reset", "target": "home", "parameters": {} }
   ]
 }
 
 {
-  "response": "Sure, I'll first put the tomato into the pot, then place the cucumber in as well, next put the banana into the pot, add pepper to the salad twice, and finally stir the soup for 10 seconds.",
+  "response": "Sure, I'll first put the tomato into the pot, then place the cucumber in as well, next put the banana into the pot, and finally add pepper to the salad twice.",
   "actions": [
     { "type": "perceive", "target": "tomato", "parameters": {} },
     { "type": "move", "target": "tomato", "parameters": {} },
@@ -420,14 +345,6 @@ assistant_prompt = '''
     { "type": "perceive", "target": "soup pot", "parameters": {} },
     { "type": "add", "target": "soup pot", "parameters": { "add_times": 2 } },
     { "type": "return_back", "target": "pepper bottle", "parameters": {} },
-    
-    { "type": "perceive", "target": "spoon",       "  parameters": {} },
-    { "type": "move",     "target": "spoon",       "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "spoon",       "parameters": {} },
-    { "type": "perceive", "target": "soup pot",    "parameters": {} },
-    { "type": "move",     "target": "soup pot",    "parameters": {} },
-    { "type": "stir",     "target": "soup pot",    "parameters": { "stir_time": 10 } }
-    { "type": "return_back", "target": "spoon",  "parameters": {} },
     
     { "type": "reset", "target": "home", "parameters": {} }
   ]
@@ -518,7 +435,7 @@ assistant_prompt = '''
 }
 
 {
-  "response": "Sure, I'll follow your instruction. First I'll put the cucumber into the salad, then add pepper once in the pot, next put tomato in as well, finally stir the pot for 5 seconds.",
+  "response": "Sure, I'll follow your instruction. First I'll put the cucumber into the salad, then add pepper once in the pot, finally put tomato in as well.",
   "actions": [    
     { "type": "perceive", "target": "cucumber", "parameters": {} },
     { "type": "move", "target": "cucumber", "parameters": {} },
@@ -540,14 +457,6 @@ assistant_prompt = '''
     { "type": "perceive", "target": "soup pot", "parameters": {} },
     { "type": "move", "target": "soup pot", "parameters": {} },
     { "type": "open", "target": "soup pot", "parameters": {} },
-    
-    { "type": "perceive", "target": "spoon",       "  parameters": {} },
-    { "type": "move",     "target": "spoon",       "parameters": {} },
-    { "type": "grasp_otherthings",    "target": "spoon",       "parameters": {} },
-    { "type": "perceive", "target": "soup pot",    "parameters": {} },
-    { "type": "move",     "target": "soup pot",    "parameters": {} },
-    { "type": "stir",     "target": "soup pot",    "parameters": { "stir_time": 5 } }
-    { "type": "return_back", "target": "spoon",  "parameters": {} },
     
     { "type": "reset", "target": "home", "parameters": {} }
   ]
