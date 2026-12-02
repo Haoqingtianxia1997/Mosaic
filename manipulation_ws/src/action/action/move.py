@@ -18,6 +18,9 @@ from moveit_msgs.srv import GetPositionIK
 from action_interfaces.srv import Move
 
 
+Q7_LIMIT = 3.0159 - 0.1  # fr3_joint7 limit with safety margin (rad)
+
+
 def normalize_quat(qx, qy, qz, qw):
     n = math.sqrt(qx*qx + qy*qy + qz*qz + qw*qw)
     return (qx/n, qy/n, qz/n, qw/n) if n else (1.0, 0.0, 0.0, 0.0)
@@ -92,8 +95,19 @@ class MoveService(Node):
         ok = ik_res and ik_res.error_code.val == 1
         if ok:
             js = ik_res.solution.joint_state
-            # compensate
-            js.position[6] += 0.785398
+            js.position = list(js.position)
+            j7 = js.name.index('fr3_joint7')
+            # compensate the -45° mounting of franka hand on fr3_link8
+            q7 = js.position[j7] + 0.785398
+            # parallel gripper is symmetric about tool z: q7 ± π gives the same grasp
+            if req.allow_flip and abs(q7) > Q7_LIMIT:
+                q7 -= math.copysign(math.pi, q7)
+                self.get_logger().info(f'🔄 joint7 flipped by 180°: {js.position[j7] + 0.785398:.3f} -> {q7:.3f}')
+            if abs(q7) > Q7_LIMIT:
+                self.get_logger().error(f'❌ joint7={q7:.3f} exceeds limit ±{Q7_LIMIT:.3f}')
+                res.success = False
+                return res
+            js.position[j7] = q7
             print(js.position, "=================")
             print(js.name, js.position)
             duration = req.duration if req.duration > 0.0 else 3.0

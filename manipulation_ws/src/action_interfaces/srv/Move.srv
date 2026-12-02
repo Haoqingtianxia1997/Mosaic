@@ -6,5 +6,6 @@ float64 qy
 float64 qz
 float64 qw
 float64 duration
+bool allow_flip false  # allow 180° rotation about the tool z axis (symmetric parallel gripper)
 ---
 bool success

@@ -87,6 +87,7 @@ class GraspService(Node):
         move_prep_req.qy = request.qy_prep
         move_prep_req.qz = request.qz_prep
         move_prep_req.qw = request.qw_prep
+        move_prep_req.allow_flip = True
 
         move_prep_req.duration = 1.0
         move_prep_res = self.move_client.call(move_prep_req)
@@ -105,6 +106,7 @@ class GraspService(Node):
         move_grasp_req.qy = request.qy_grasp
         move_grasp_req.qz = request.qz_grasp
         move_grasp_req.qw = request.qw_grasp
+        move_grasp_req.allow_flip = True
 
         move_grasp_res = self.cartesian_client.call(move_grasp_req)
 
@@ -132,6 +134,7 @@ class GraspService(Node):
         move_back_req.qy = request.qy_prep
         move_back_req.qz = request.qz_prep
         move_back_req.qw = request.qw_prep
+        move_back_req.allow_flip = True
 
         move_back_res = self.cartesian_client.call(move_back_req)
 

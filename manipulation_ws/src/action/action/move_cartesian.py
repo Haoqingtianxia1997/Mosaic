@@ -1,6 +1,7 @@
 import math
 import rclpy
 from rclpy.node import Node
+from rclpy.time import Time
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup
 from sensor_msgs.msg import JointState
@@ -10,6 +11,7 @@ from moveit_msgs.srv import GetCartesianPath
 from action_interfaces.srv import Move
 from trajectory_msgs.msg import JointTrajectory
 from scipy.spatial.transform import Rotation as R
+from tf2_ros import Buffer, TransformListener
 import numpy as np
 
 def normalize_quat(qx, qy, qz, qw):
@@ -46,6 +48,19 @@ class MoveCartesianService(Node):
             10
         )
 
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+
+    def current_ee_rotation(self):
+        """Current orientation of fr3_link8 (default tip of fr3_arm) in fr3_link0, or None."""
+        try:
+            t = self.tf_buffer.lookup_transform('fr3_link0', 'fr3_link8', Time())
+        except Exception as e:
+            self.get_logger().warn(f'TF lookup fr3_link0->fr3_link8 failed: {e}')
+            return None
+        q = t.transform.rotation
+        return R.from_quat([q.x, q.y, q.z, q.w])
+
     def joint_state_cb(self, msg: JointState):
         self.current_js = msg
 
@@ -72,6 +87,16 @@ class MoveCartesianService(Node):
         roll, pitch, yaw = r.as_euler('xyz', degrees=False)
         yaw += np.deg2rad(-45.0)  
         r2 = R.from_euler('xyz', [roll, pitch, yaw], degrees=False)
+
+        # parallel gripper is symmetric about tool z: pick the variant closest to the
+        # current orientation, so the path does not rotate 180° (and hit joint7 limits)
+        if req.allow_flip:
+            r_cur = self.current_ee_rotation()
+            if r_cur is not None:
+                r2_flip = r2 * R.from_euler('z', np.pi)
+                if (r_cur.inv() * r2_flip).magnitude() < (r_cur.inv() * r2).magnitude():
+                    r2 = r2_flip
+                    self.get_logger().info('🔄 target flipped by 180° about tool z')
         qx, qy, qz, qw = r2.as_quat()
 
         pose.orientation.x = qx
