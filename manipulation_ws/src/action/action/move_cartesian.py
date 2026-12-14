@@ -1,4 +1,5 @@
 import math
+import time
 import rclpy
 from rclpy.node import Node
 from rclpy.time import Time
@@ -13,6 +14,9 @@ from trajectory_msgs.msg import JointTrajectory
 from scipy.spatial.transform import Rotation as R
 from tf2_ros import Buffer, TransformListener
 import numpy as np
+
+POS_TOL = 0.05         # rad, per joint, to call the target reached
+WAIT_EXTRA_SEC = 5.0   # wait at most trajectory duration + this before giving up
 
 def normalize_quat(qx, qy, qz, qw):
     n = math.sqrt(qx*qx + qy*qy + qz*qz + qw*qw)
@@ -60,6 +64,28 @@ class MoveCartesianService(Node):
             return None
         q = t.transform.rotation
         return R.from_quat([q.x, q.y, q.z, q.w])
+
+    def wait_until_reached(self, target, tol, timeout):
+        """Poll /joint_states until every joint in target ({name: rad}) is within tol.
+        Returns (reached, worst_joint, worst_error). Sleeps between checks so the loop
+        does not spin a CPU core, hold the GIL or flood the log."""
+        deadline = time.monotonic() + timeout
+        next_log = time.monotonic() + 1.0
+        worst, worst_err = None, float('inf')
+        while time.monotonic() < deadline:
+            js = self.current_js  # replaced as a whole by the callback, so read it once
+            cur = dict(zip(js.name, js.position))
+            if all(n in cur for n in target):
+                errs = {n: abs(cur[n] - t) for n, t in target.items()}
+                worst = max(errs, key=errs.get)
+                worst_err = errs[worst]
+                if worst_err < tol:
+                    return True, worst, worst_err
+                if time.monotonic() >= next_log:  # progress once per second
+                    self.get_logger().info(f'… waiting: {worst} off by {worst_err:.3f} rad')
+                    next_log += 1.0
+            time.sleep(0.01)
+        return False, worst, worst_err
 
     def joint_state_cb(self, msg: JointState):
         self.current_js = msg
@@ -124,16 +150,19 @@ class MoveCartesianService(Node):
         if ok:
             traj = cartesian_res.solution.joint_trajectory
             self.traj_pub.publish(traj)
-            
-            while True:
-                # Wait for the trajectory to be executed
-                self.get_logger().info(f"position: {self.current_js.position}, target: {traj.points[-1].positions}")
-                if self.current_js.name:
-                    # Check if the robot is still moving
-                    if all(abs(pos - self.current_js.position[i]) < 0.05 for i, pos in enumerate(traj.points[-1].positions)):
-                        break
 
-            self.get_logger().info('✅ Cartesian path sent, fraction=%.2f' % cartesian_res.fraction)
+            # Wait for the trajectory to be executed (bounded, so a joint resting just
+            # outside the tolerance cannot block the service forever)
+            t_end = traj.points[-1].time_from_start
+            timeout = t_end.sec + t_end.nanosec * 1e-9 + WAIT_EXTRA_SEC
+            target = dict(zip(traj.joint_names, traj.points[-1].positions))
+            reached, worst, worst_err = self.wait_until_reached(target, POS_TOL, timeout)
+            if reached:
+                self.get_logger().info('✅ Cartesian path executed, fraction=%.2f' % cartesian_res.fraction)
+            else:
+                self.get_logger().error(
+                    f'❌ Not reached within {timeout:.1f} s: {worst} off by {worst_err:.3f} rad (tol {POS_TOL})')
+                ok = False
         else:
             self.get_logger().error(f'❌ Cartesian planning failed, fraction={getattr(cartesian_res, "fraction", 0)}')
         res.success = ok

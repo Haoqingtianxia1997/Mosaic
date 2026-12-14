@@ -13,7 +13,7 @@ from src.grasp.grasp_generation import save_grasp_meshes
 
 GET_SERVICE = "/grasp_cache/get"
 ACTIVE_SERVICE = "/grasp_cache/set_active"
-WAIT_SERVICE_SEC = 0.5
+WAIT_SERVICE_SEC = 3.0    # first DDS discovery of the cache services takes ~2 s
 GET_TIMEOUT_SEC = 30.0     # covers a synchronous recompute (~5-12 s)
 ACTIVE_TIMEOUT_SEC = 2.0
 

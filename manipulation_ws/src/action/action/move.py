@@ -4,6 +4,7 @@ ik_service.py — Receive 6D pose -> Compute IK -> Publish trajectory
 """
 
 import math
+import time
 import rclpy
 import numpy as np
 from rclpy.node import Node
@@ -18,6 +19,7 @@ from moveit_msgs.srv import GetPositionIK
 from action_interfaces.srv import Move
 
 
+WAIT_EXTRA_SEC = 5.0  # wait at most trajectory duration + this before giving up
 Q7_LIMIT = 3.0159 - 0.1  # fr3_joint7 limit with safety margin (rad)
 
 
@@ -114,30 +116,21 @@ class MoveService(Node):
             self.publish_traj(js.name, js.position, duration)
             self.get_logger().info('✅ IK success, trajectory published.')
 
-            # ===== New wait for actual reach logic =====
-            target_name_list = js.name
-            target_pos = np.array(js.position)
-            pos_tol = 0.01   # Allowed position tolerance (radians)
-            reached = False
-            while True:
-                # Get current joint angles from current_js
-                name_to_idx = {name: i for i, name in enumerate(self.current_js.name)}
-                try:
-                    cur_pos = np.array([self.current_js.position[name_to_idx[n]] for n in target_name_list])
-                except Exception as e:
-                    self.get_logger().warn(f'Failed to get current joint angles: {e}')
-                   
-                    continue
-                if np.all(np.abs(cur_pos - target_pos) < pos_tol):
-                    reached = True
-                    break
-                
+            # ===== Wait until the arm joints reach the target =====
+            # Allowed position tolerance (radians), same as move_cartesian. The arm controller is PD
+            # only (i = 0), so a joint can rest slightly off target; 0.01 could make this wait forever.
+            pos_tol = 0.05
+            arm = [f'fr3_joint{i}' for i in range(1, 8)]
+            target = {n: p for n, p in zip(js.name, js.position) if n in arm}
+            reached, worst, worst_err = self.wait_until_reached(target, pos_tol, duration + WAIT_EXTRA_SEC)
             if reached:
                 self.get_logger().info('🎉 Robot arm reached target joint angles')
             else:
-                self.get_logger().warn('⚠️ Wait timeout, robot arm not fully reached')
+                self.get_logger().error(
+                    f'❌ Not reached within {duration + WAIT_EXTRA_SEC:.1f} s: '
+                    f'{worst} off by {worst_err:.3f} rad (tol {pos_tol})')
 
-            ok = reached  # You can decide whether to base the response on whether it reached
+            ok = reached
         else:
             code = ik_res.error_code.val if ik_res else 'None'
             self.get_logger().error(f'❌ IK failed, code={code}')
@@ -146,6 +139,28 @@ class MoveService(Node):
         res.success = ok
         return res
     # ---------------------------------------------
+
+    def wait_until_reached(self, target, tol, timeout):
+        """Poll /joint_states until every joint in target ({name: rad}) is within tol.
+        Returns (reached, worst_joint, worst_error). Sleeps between checks so the loop
+        does not spin a CPU core or hold the GIL against the joint_states callback."""
+        deadline = time.monotonic() + timeout
+        next_log = time.monotonic() + 1.0
+        worst, worst_err = None, float('inf')
+        while time.monotonic() < deadline:
+            js = self.current_js  # replaced as a whole by the callback, so read it once
+            cur = dict(zip(js.name, js.position))
+            if all(n in cur for n in target):
+                errs = {n: abs(cur[n] - t) for n, t in target.items()}
+                worst = max(errs, key=errs.get)
+                worst_err = errs[worst]
+                if worst_err < tol:
+                    return True, worst, worst_err
+                if time.monotonic() >= next_log:  # progress once per second
+                    self.get_logger().info(f'… waiting: {worst} off by {worst_err:.3f} rad')
+                    next_log += 1.0
+            time.sleep(0.01)
+        return False, worst, worst_err
 
     def publish_traj(self, joint_names, positions, seconds):
         arm = [f'fr3_joint{i}' for i in range(1, 8)]

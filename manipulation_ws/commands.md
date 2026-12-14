@@ -76,6 +76,11 @@ cd high_level
 python3 1.main.py --participant P001
 ```
 
+## high level grasp precompute
+```bash
+python3 src/grasp/grasp_cache.py
+```
+
 ## visualize grasp results:
 ```bash
 # 逐个浏览某 participant 的所有 grasp 结果（关闭窗口跳下一个）
